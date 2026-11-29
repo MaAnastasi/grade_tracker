@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#18243a">
+  <title>GradeTracker — учёт успеваемости</title>
+  <link rel="stylesheet" href="/assets/style.css">
+  <script src="/assets/app.js" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#main">К содержимому</a>
+  <aside class="sidebar">
+    <a href="#" id="home" class="brand"><span class="brand-mark" aria-hidden="true">G</span><span>GradeTracker<small>Учёт успеваемости</small></span></a>
+    <nav id="navigation" aria-label="Разделы"></nav>
+    <div id="session" class="session"></div>
+  </aside>
+  <main id="main" class="workspace" tabindex="-1">
+    <div class="topline"><span>Учебный журнал</span><span id="role-label"></span></div>
+    <header id="page-heading"></header>
+    <div id="message" role="status" aria-live="polite" hidden></div>
+    <div id="content" aria-busy="true"></div>
+  </main>
+  <dialog id="dialog" aria-labelledby="dialog-title">
+    <div class="dialog-top"><h2 id="dialog-title"></h2><button type="button" id="dialog-close" class="quiet" aria-label="Закрыть">×</button></div>
+    <div id="dialog-body"></div>
+  </dialog>
+</body>
+</html>
