@@ -1,0 +1,40 @@
+# Развёртывание GradeTracker на stage-сервере из образа с Docker Hub.
+# Файл и каталог db/ копирует на stage шаг TeamCity «SSH Upload».
+services:
+  db:
+    image: postgres:16
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: grade_tracker
+      POSTGRES_USER: grade_app
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:?Задайте POSTGRES_PASSWORD в .env}"
+      # Пароли демо-пользователей читает db/03_demo.sql при первой инициализации
+      DEMO_DEAN_PASSWORD: "${DEMO_DEAN_PASSWORD:?}"
+      DEMO_TEACHER_PASSWORD: "${DEMO_TEACHER_PASSWORD:?}"
+      DEMO_STUDENT_PASSWORD: "${DEMO_STUDENT_PASSWORD:?}"
+      DEMO_OTHER_PASSWORD: "${DEMO_OTHER_PASSWORD:?}"
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+      - ./db/01_schema.sql:/docker-entrypoint-initdb.d/01_schema.sql:ro
+      - ./db/02_routines.sql:/docker-entrypoint-initdb.d/02_routines.sql:ro
+      - ./db/03_demo.sql:/docker-entrypoint-initdb.d/03_demo.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  app:
+    image: "${APP_IMAGE:?Задайте APP_IMAGE в .env}"
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: "postgresql://grade_app:${POSTGRES_PASSWORD}@db:5432/grade_tracker"
+      SECURE_COOKIE: "0"
+    ports:
+      - "8000:8000"
+
+volumes:
+  postgres-data:
