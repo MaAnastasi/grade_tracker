@@ -1,0 +1,11 @@
+.git
+.idea
+.env
+app/venv
+__pycache__
+*.pyc
+*.dump
+docs
+tests
+*.pdf
+*.docx
