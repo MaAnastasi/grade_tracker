@@ -182,6 +182,13 @@ def me(user: User):
     return user
 
 
+@app.get("/api/health")
+def health(db: DB):
+    """Проверка работоспособности: используется при развёртывании на stage."""
+    db.execute("SELECT 1").fetchone()
+    return {"status": "ok", "database": "ok", "version": os.getenv("APP_VERSION", "dev")}
+
+
 @app.get("/api/disciplines")
 def disciplines(db: DB):
     return db.execute("SELECT id,name FROM disciplines ORDER BY name").fetchall()
