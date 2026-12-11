@@ -224,3 +224,4 @@ __marimo__/
 
 # Local database backup files
 *.dump
+reports/
