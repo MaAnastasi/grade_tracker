@@ -1,3 +1,6 @@
+-- Ограничение ожидания блокировок и времени выполнения (замечание squawk)
+SET lock_timeout = '5s';
+SET statement_timeout = '5min';
 BEGIN;
 CREATE EXTENSION IF NOT EXISTS pgcrypto;
 
