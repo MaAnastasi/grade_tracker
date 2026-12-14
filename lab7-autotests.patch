@@ -1,0 +1,665 @@
+diff --git a/pytest.ini b/pytest.ini
+new file mode 100644
+index 0000000..7a4a472
+--- /dev/null
++++ b/pytest.ini
+@@ -0,0 +1,7 @@
++[pytest]
++testpaths = tests/unit tests/integration
++python_files = test_*.py
++pythonpath = .
++addopts = -v -p no:cacheprovider
++filterwarnings =
++    ignore::DeprecationWarning:starlette.*
+diff --git a/requirements-test.txt b/requirements-test.txt
+new file mode 100644
+index 0000000..9dbe967
+--- /dev/null
++++ b/requirements-test.txt
+@@ -0,0 +1,4 @@
++pytest==9.2.0
++pytest-cov==7.1.0
++httpx==0.29.0
++teamcity-messages==1.33
+diff --git a/tests/integration/conftest.py b/tests/integration/conftest.py
+new file mode 100644
+index 0000000..dde18b5
+--- /dev/null
++++ b/tests/integration/conftest.py
+@@ -0,0 +1,125 @@
++"""Общие фикстуры интеграционных тестов.
++
++Нужна чистая база PostgreSQL 16, созданная скриптами db/01–03
++(как на stage). Переменные окружения:
++  DATABASE_URL          — строка подключения к этой базе;
++  DEMO_DEAN_PASSWORD, DEMO_TEACHER_PASSWORD,
++  DEMO_STUDENT_PASSWORD — пароли демо-пользователей из db/03_demo.sql.
++Тесты создают свои записи с уникальными именами и не меняют
++демонстрационные оценки, поэтому порядок запуска не важен.
++"""
++import os
++import uuid
++
++import psycopg
++import pytest
++from fastapi.testclient import TestClient
++from psycopg.rows import dict_row
++
++from app.main import app
++
++# login_attempts.source имеет тип inet, поэтому клиенту нужен IP-адрес
++CLIENT_ADDRESS = ("127.0.0.1", 50000)
++
++
++def make_client():
++    return TestClient(app, client=CLIENT_ADDRESS)
++
++
++def login(client, username, env_name):
++    response = client.post("/api/login", json={"username": username, "password": os.environ[env_name]})
++    assert response.status_code == 200, response.text
++    return client
++
++
++@pytest.fixture(scope="session")
++def guest():
++    """Клиент без входа. Открывает пул соединений приложения (lifespan) на всю сессию."""
++    with TestClient(app, client=CLIENT_ADDRESS) as client:
++        yield client
++
++
++@pytest.fixture(scope="session")
++def dean(guest):
++    return login(make_client(), "dean", "DEMO_DEAN_PASSWORD")
++
++
++@pytest.fixture(scope="session")
++def teacher(guest):
++    return login(make_client(), "teacher", "DEMO_TEACHER_PASSWORD")
++
++
++@pytest.fixture(scope="session")
++def student(guest):
++    return login(make_client(), "student", "DEMO_STUDENT_PASSWORD")
++
++
++@pytest.fixture
++def fresh_client(guest):
++    """Отдельный клиент со своими cookie (для проверки входа и выхода)."""
++    return make_client()
++
++
++@pytest.fixture(scope="session")
++def db():
++    """Прямое подключение к базе для проверки функций и процедур SQL."""
++    with psycopg.connect(os.environ["DATABASE_URL"], autocommit=True, row_factory=dict_row) as conn:
++        yield conn
++
++
++@pytest.fixture
++def uid():
++    """Уникальный суффикс, чтобы имена тестовых записей не пересекались."""
++    return uuid.uuid4().hex[:8]
++
++
++@pytest.fixture
++def catalog(dean, uid):
++    """Своя специальность, план, дисциплина (экзамен, 2 семестр, 90 ч) и группа."""
++    specialty = dean.post("/api/specialties", json={"code": f"T-{uid}", "name": f"Специальность {uid}"})
++    plan = dean.post("/api/plans", json={"name": f"План {uid}", "specialty_id": specialty.json()["id"]})
++    discipline = dean.post("/api/disciplines", json={"name": f"Дисциплина {uid}"})
++    plan_id, discipline_id = plan.json()["id"], discipline.json()["id"]
++    item = dean.post("/api/plan-items", json={
++        "plan_id": plan_id, "discipline_id": discipline_id,
++        "semester": 2, "hours": 90, "assessment_id": "exam",
++    })
++    group = dean.post("/api/groups", json={"name": f"Г-{uid}", "plan_id": plan_id})
++    for response in (specialty, plan, discipline, item, group):
++        assert response.status_code == 201, response.text
++    return {
++        "plan_id": plan_id,
++        "discipline_id": discipline_id,
++        "item_id": item.json()["id"],
++        "group_id": group.json()["id"],
++    }
++
++
++@pytest.fixture
++def new_student(dean, catalog):
++    """Функция: добавить студента в тестовую группу."""
++
++    def create(last_name="Тестов", form_id="full_time"):
++        response = dean.post("/api/students", json={
++            "last_name": last_name, "first_name": "Тест", "admission_year": 2025,
++            "form_id": form_id, "group_id": catalog["group_id"],
++        })
++        assert response.status_code == 201, response.text
++        return response.json()["id"]
++
++    return create
++
++
++@pytest.fixture
++def sheet(dean, teacher, catalog, new_student):
++    """Ведомость по тестовой группе, закреплённая за преподавателем teacher (id 2)."""
++    person = new_student()
++    response = dean.post("/api/assignments", json={
++        "teacher_id": 2, "group_id": catalog["group_id"], "item_id": catalog["item_id"],
++    })
++    assert response.status_code == 201, response.text
++    response = teacher.post("/api/sheets", json={
++        "group_id": catalog["group_id"], "item_id": catalog["item_id"], "academic_year": 2025,
++    })
++    assert response.status_code == 201, response.text
++    return {"id": response.json()["id"], "student_id": person}
+diff --git a/tests/integration/test_auth.py b/tests/integration/test_auth.py
+new file mode 100644
+index 0000000..11722d0
+--- /dev/null
++++ b/tests/integration/test_auth.py
+@@ -0,0 +1,40 @@
++"""Интеграционные тесты подсистемы авторизации (ТЗ 4.2.5)."""
++import os
++
++
++def test_guest_sees_only_disciplines(guest):
++    """Без входа доступен только справочник дисциплин (6 демо-дисциплин и тестовые)."""
++    response = guest.get("/api/disciplines")
++    assert response.status_code == 200
++    names = {row["name"] for row in response.json()}
++    assert {"Базы данных", "Программирование"} <= names
++    assert guest.get("/api/students").status_code == 401
++
++
++def test_login_error_does_not_reveal_field(guest):
++    """Ошибка входа одинакова для неизвестного логина и неверного пароля."""
++    unknown = guest.post("/api/login", json={"username": "nobody", "password": "wrong"})
++    wrong = guest.post("/api/login", json={"username": "dean", "password": "wrong"})
++    assert unknown.status_code == wrong.status_code == 401
++    assert unknown.json() == wrong.json()
++
++
++def test_roles_after_login(dean, teacher, student):
++    """После входа определяется роль и доступные операции."""
++    assert dean.get("/api/me").json()["role"] == "dean"
++    assert teacher.get("/api/students").status_code == 403
++    assert student.get("/api/reports/students", params={"form_id": "evening"}).status_code == 403
++    record = student.get("/api/my-record").json()
++    assert record["last_name"] == "Волкова"
++
++
++def test_logout_ends_session(guest, fresh_client):
++    """Выход завершает сеанс: старый cookie больше не работает."""
++    client = fresh_client
++    response = client.post("/api/login", json={
++        "username": "student", "password": os.environ["DEMO_STUDENT_PASSWORD"],
++    })
++    assert response.status_code == 200
++    token = client.cookies["grade_session"]
++    assert client.post("/api/logout").status_code == 204
++    assert guest.get("/api/me", headers={"Cookie": f"grade_session={token}"}).status_code == 401
+diff --git a/tests/integration/test_editing.py b/tests/integration/test_editing.py
+new file mode 100644
+index 0000000..e9ca356
+--- /dev/null
++++ b/tests/integration/test_editing.py
+@@ -0,0 +1,61 @@
++"""Интеграционные тесты добавления и изменения данных (функции 3–4 варианта)."""
++
++
++def test_create_and_update_student(dean, catalog, new_student):
++    """Студент добавляется и изменяется; изменения видны в списке с фильтром по группе."""
++    person = new_student(last_name="Петрова", form_id="evening")
++    response = dean.put(f"/api/students/{person}", json={
++        "last_name": "Петрова", "first_name": "Анна", "patronymic": "Ивановна",
++        "admission_year": 2024, "form_id": "distance", "group_id": catalog["group_id"],
++    })
++    assert response.status_code == 200
++    rows = dean.get("/api/students", params={"group_id": catalog["group_id"]}).json()
++    row = next(r for r in rows if r["id"] == person)
++    assert (row["first_name"], row["admission_year"], row["form_id"]) == ("Анна", 2024, "distance")
++    assert row["study_form"] == "Заочная"
++
++
++def test_student_without_required_field(dean, catalog):
++    """Студент без фамилии не добавляется: 422 и сообщение об ошибке."""
++    response = dean.post("/api/students", json={
++        "first_name": "Тест", "admission_year": 2025, "form_id": "evening", "group_id": catalog["group_id"],
++    })
++    assert response.status_code == 422
++    assert "last_name" in response.json()["detail"]
++
++
++def test_update_plan_item(dean, catalog):
++    """Изменение часов в учебном плане сразу видно в отчёте по дисциплине (функция 2)."""
++    response = dean.put(f"/api/plan-items/{catalog['item_id']}", json={
++        "plan_id": catalog["plan_id"], "discipline_id": catalog["discipline_id"],
++        "semester": 2, "hours": 120, "assessment_id": "exam",
++    })
++    assert response.status_code == 200
++    rows = dean.get("/api/reports/discipline", params={"discipline_id": catalog["discipline_id"]}).json()
++    assert [(r["semester"], r["hours"], r["assessment"]) for r in rows] == [(2, 120, "Экзамен")]
++
++
++def test_duplicate_plan_item_rejected(dean, catalog):
++    """Повтор той же дисциплины в том же семестре плана отклоняется: 409."""
++    response = dean.post("/api/plan-items", json={
++        "plan_id": catalog["plan_id"], "discipline_id": catalog["discipline_id"],
++        "semester": 2, "hours": 10, "assessment_id": "pass",
++    })
++    assert response.status_code == 409
++
++
++def test_journal_open_sheet_and_save_grade(dean, teacher, sheet):
++    """Журнал: преподаватель открывает ведомость, вносит оценку 5; оценка в ведомости и в журнале аудита."""
++    response = teacher.put(f"/api/sheets/{sheet['id']}/results/{sheet['student_id']}", json={"grade": "5"})
++    assert response.status_code == 204
++    results = dean.get(f"/api/sheets/{sheet['id']}").json()["results"]
++    assert [r["grade"] for r in results] == ["5"]
++    audit = dean.get("/api/reports/audit", params={"sheet_id": sheet["id"]}).json()
++    assert (audit[0]["username"], audit[0]["old_grade"], audit[0]["new_grade"]) == ("teacher", None, "5")
++
++
++def test_close_sheet_requires_all_grades(teacher, sheet):
++    """Ведомость не закрывается, пока не внесены все результаты; после ввода — закрывается."""
++    assert teacher.post(f"/api/sheets/{sheet['id']}/close").status_code == 422
++    teacher.put(f"/api/sheets/{sheet['id']}/results/{sheet['student_id']}", json={"grade": "4"})
++    assert teacher.post(f"/api/sheets/{sheet['id']}/close").status_code == 204
+diff --git a/tests/integration/test_hooks.py b/tests/integration/test_hooks.py
+new file mode 100644
+index 0000000..e1764aa
+--- /dev/null
++++ b/tests/integration/test_hooks.py
+@@ -0,0 +1,53 @@
++"""Интеграционные тесты обработчиков исключительных ситуаций (хуков) ТЗ 4.2.3."""
++import psycopg
++import pytest
++
++
++def put_grade(client, sheet, grade, reason=None):
++    return client.put(f"/api/sheets/{sheet['id']}/results/{sheet['student_id']}",
++                      json={"grade": grade, "reason": reason})
++
++
++@pytest.mark.parametrize("grade", ["6", "1", "зачтено"])
++def test_hook_grade_range(teacher, dean, sheet, grade):
++    """Хук 2: для экзамена допустимы только 2–5; база не меняется."""
++    response = put_grade(teacher, sheet, grade)
++    assert response.status_code == 422
++    assert "от 2 до 5" in response.json()["detail"]
++    results = dean.get(f"/api/sheets/{sheet['id']}").json()["results"]
++    assert results[0]["grade"] is None
++
++
++def test_hook_closed_sheet(teacher, dean, sheet):
++    """Хук 1: закрытую ведомость преподаватель изменить не может (403),
++    деканат может только с указанием причины."""
++    put_grade(teacher, sheet, "3")
++    assert teacher.post(f"/api/sheets/{sheet['id']}/close").status_code == 204
++    assert put_grade(teacher, sheet, "4", "Пересдача").status_code == 403
++    assert put_grade(dean, sheet, "4").status_code == 422
++    assert put_grade(dean, sheet, "4", "Сверка с протоколом").status_code == 204
++    assert dean.get(f"/api/sheets/{sheet['id']}").json()["results"][0]["grade"] == "4"
++
++
++def test_hook_discipline_not_in_plan(teacher, sheet):
++    """Хук 3: студент Волкова (id 1) учится по другому плану — запись отклоняется."""
++    response = teacher.put(f"/api/sheets/{sheet['id']}/results/1", json={"grade": "5"})
++    assert response.status_code == 422
++    assert "отсутствует в плане" in response.json()["detail"]
++
++
++def test_hook_debt_notification(dean, db):
++    """Хук 4: у Миронова (id 2) четыре задолженности — у деканата одно уведомление.
++    Повторная проверка того же состояния не создаёт дубликат."""
++    notices = [n for n in dean.get("/api/reports/notifications").json() if n["student_id"] == 2]
++    assert [n["debt_count"] for n in notices] == [4]
++    db.execute("UPDATE results SET grade=grade WHERE student_id=2")
++    again = [n for n in dean.get("/api/reports/notifications").json() if n["student_id"] == 2]
++    assert [n["id"] for n in again] == [notices[0]["id"]]
++
++
++def test_save_grade_procedure_error_code(db, sheet):
++    """Процедура save_grade в базе выдаёт собственный код ошибки GT422 для неверной оценки."""
++    with pytest.raises(psycopg.Error) as error:
++        db.execute("CALL save_grade(2, %s, %s, '7', NULL)", (sheet["id"], sheet["student_id"]))
++    assert error.value.sqlstate == "GT422"
+diff --git a/tests/integration/test_reports.py b/tests/integration/test_reports.py
+new file mode 100644
+index 0000000..9d94c0b
+--- /dev/null
++++ b/tests/integration/test_reports.py
+@@ -0,0 +1,60 @@
++"""Интеграционные тесты обязательных функций ТЗ 4.2.4: API + PostgreSQL."""
++
++
++def count(client, form):
++    response = client.get("/api/reports/students", params={"form_id": form})
++    assert response.status_code == 200
++    return response.json()["count"]
++
++
++def test_count_unknown_form_is_zero(dean):
++    """Функция 1: для формы обучения без студентов возвращается 0."""
++    assert count(dean, "unknown") == 0
++
++
++def test_count_students_by_form(dean, new_student):
++    """Функция 1: добавление студента вечерней формы увеличивает счётчик на 1,
++    архивирование уменьшает обратно (учитываются только действующие студенты)."""
++    before = count(dean, "evening")
++    person = new_student(form_id="evening")
++    assert count(dean, "evening") == before + 1
++    assert dean.post(f"/api/students/{person}/archive").status_code == 200
++    assert count(dean, "evening") == before
++
++
++def test_count_matches_sql_function(dean, db):
++    """API и функция пакета count_active_students дают одинаковый результат."""
++    row = db.execute("SELECT count_active_students('full_time') AS count").fetchone()
++    assert count(dean, "full_time") == row["count"]
++
++
++def test_discipline_details_demo(dean):
++    """Функция 2: «Базы данных» (id 1) есть в двух планах с разными часами и формами отчётности —
++    возвращаются все строки с названием плана и семестром."""
++    response = dean.get("/api/reports/discipline", params={"discipline_id": 1})
++    assert response.status_code == 200
++    rows = [(r["plan_id"], r["semester"], r["hours"], r["assessment"]) for r in response.json()]
++    assert rows == [
++        (2, 1, 108, "Дифференцированный зачёт"),
++        (1, 1, 72, "Экзамен"),
++        (1, 2, 108, "Зачёт"),
++    ]
++
++
++def test_discipline_details_unknown(dean):
++    """Функция 2: для дисциплины, которой нет в планах, возвращается пустой список."""
++    assert dean.get("/api/reports/discipline", params={"discipline_id": 999999}).json() == []
++
++
++def test_average_excludes_pass_results(dean):
++    """Средний балл группы 251-361 по демо-данным: (5+2+4+2+5+2)/6 = 3.33,
++    результаты «зачтено/не зачтено» не учитываются."""
++    response = dean.get("/api/reports/average", params={"group_id": 1})
++    assert response.json() == {"average": 3.33}
++
++
++def test_debts_list(dean):
++    """Список задолженностей группы 251-361: у Миронова три «2» и один «не зачтено»."""
++    debts = dean.get("/api/reports/debts", params={"group_id": 1}).json()
++    assert len(debts) == 4
++    assert {row["last_name"] for row in debts} == {"Миронов"}
+diff --git a/tests/unit/test_api_mock.py b/tests/unit/test_api_mock.py
+new file mode 100644
+index 0000000..5a2e856
+--- /dev/null
++++ b/tests/unit/test_api_mock.py
+@@ -0,0 +1,115 @@
++"""Юнит-тесты обработчиков API без настоящей базы.
++
++Соединение с PostgreSQL и текущий пользователь подменяются заглушками
++через dependency_overrides FastAPI. Клиент создаётся без lifespan,
++поэтому пул соединений не открывается.
++"""
++import pytest
++from fastapi.testclient import TestClient
++
++from app.main import app, connection, current_user
++
++
++class FakeCursor:
++    def __init__(self, rows):
++        self.rows = rows
++
++    def fetchone(self):
++        return self.rows[0] if self.rows else None
++
++    def fetchall(self):
++        return self.rows
++
++
++class FakeDB:
++    """Запоминает SQL-запросы и возвращает заранее заданные строки."""
++
++    def __init__(self, rows=None):
++        self.rows = rows or []
++        self.calls = []
++
++    def execute(self, query, params=None):
++        self.calls.append((str(query), params))
++        return FakeCursor(self.rows)
++
++
++@pytest.fixture
++def api():
++    """Возвращает функцию настройки: роль пользователя и ответ базы."""
++
++    def setup(role="dean", rows=None):
++        db = FakeDB(rows)
++        app.dependency_overrides[connection] = lambda: db
++        if role is not None:
++            app.dependency_overrides[current_user] = lambda: {"id": 1, "role": role, "student_id": None}
++        return TestClient(app), db
++
++    yield setup
++    app.dependency_overrides.clear()
++
++
++def test_count_students_calls_db_function(api):
++    """Отчёт по форме обучения вызывает функцию count_active_students с выбранной формой."""
++    client, db = api(rows=[{"count": 7}])
++    response = client.get("/api/reports/students", params={"form_id": "evening"})
++    assert response.status_code == 200
++    assert response.json() == {"count": 7}
++    query, params = db.calls[0]
++    assert "count_active_students" in query
++    assert params == ("evening",)
++
++
++def test_count_students_forbidden_for_teacher(api):
++    """Преподавателю отчёт по контингенту недоступен, база не вызывается."""
++    client, db = api(role="teacher")
++    response = client.get("/api/reports/students", params={"form_id": "evening"})
++    assert response.status_code == 403
++    assert db.calls == []
++
++
++def test_discipline_report_returns_rows(api):
++    """Отчёт по дисциплине возвращает все строки: план, семестр, часы, форма отчётности."""
++    rows = [
++        {"plan_id": 1, "plan": "План 1", "semester": 1, "hours": 72, "assessment": "Экзамен"},
++        {"plan_id": 1, "plan": "План 1", "semester": 2, "hours": 108, "assessment": "Зачёт"},
++    ]
++    client, db = api(rows=rows)
++    response = client.get("/api/reports/discipline", params={"discipline_id": 1})
++    assert response.status_code == 200
++    assert response.json() == rows
++    assert "discipline_details" in db.calls[0][0]
++
++
++def test_discipline_report_bad_id(api):
++    """Неверный идентификатор дисциплины даёт 422 с сообщением на русском."""
++    client, db = api()
++    response = client.get("/api/reports/discipline", params={"discipline_id": 0})
++    assert response.status_code == 422
++    assert "Проверьте обязательные поля" in response.json()["detail"]
++    assert db.calls == []
++
++
++def test_protected_api_requires_login(api):
++    """Без cookie сеанса защищённые функции возвращают 401."""
++    client, _ = api(role=None)
++    response = client.get("/api/students")
++    assert response.status_code == 401
++
++
++def test_foreign_origin_rejected(api):
++    """Изменяющий запрос с чужого адреса (Origin) отклоняется middleware с кодом 403."""
++    client, db = api(role=None)
++    response = client.post("/api/login", json={"username": "dean", "password": "x"},
++                           headers={"Origin": "https://evil.example"})
++    assert response.status_code == 403
++    assert db.calls == []
++
++
++def test_health_and_security_headers(api):
++    """/api/health отвечает ok, у ответов API есть защитные заголовки."""
++    client, _ = api(role=None, rows=[{"?column?": 1}])
++    response = client.get("/api/health")
++    assert response.status_code == 200
++    assert response.json()["status"] == "ok"
++    assert response.headers["Cache-Control"] == "no-store"
++    assert response.headers["X-Content-Type-Options"] == "nosniff"
+diff --git a/tests/unit/test_helpers.py b/tests/unit/test_helpers.py
+new file mode 100644
+index 0000000..653f424
+--- /dev/null
++++ b/tests/unit/test_helpers.py
+@@ -0,0 +1,51 @@
++"""Юнит-тесты вспомогательных функций app/main.py: digest, require, one."""
++import pytest
++from fastapi import HTTPException
++
++from app.main import digest, one, require
++
++
++class Cursor:
++    """Заглушка курсора psycopg с одной строкой результата."""
++
++    def __init__(self, row):
++        self.row = row
++
++    def fetchone(self):
++        return self.row
++
++
++def test_digest_is_sha256_hex():
++    """Токен сеанса хранится в базе как SHA-256: 64 шестнадцатеричных символа, не сам токен."""
++    value = digest("token-123")
++    assert len(value) == 64
++    assert value != "token-123"
++    assert digest("token-123") == value
++    assert digest("token-124") != value
++
++
++def test_require_allows_role():
++    """Разрешённая роль проходит проверку без исключения."""
++    require({"role": "dean"}, "dean")
++    require({"role": "teacher"}, "teacher", "dean")
++
++
++@pytest.mark.parametrize("role", ["teacher", "student"])
++def test_require_denies_other_roles(role):
++    """Операции деканата недоступны преподавателю и студенту: код 403."""
++    with pytest.raises(HTTPException) as error:
++        require({"role": role}, "dean")
++    assert error.value.status_code == 403
++
++
++def test_one_returns_row():
++    """Функция one возвращает найденную строку."""
++    assert one(Cursor({"id": 5})) == {"id": 5}
++
++
++def test_one_raises_404():
++    """Если строки нет, возвращается 404 с понятным сообщением."""
++    with pytest.raises(HTTPException) as error:
++        one(Cursor(None), "Ведомость не найдена.")
++    assert error.value.status_code == 404
++    assert error.value.detail == "Ведомость не найдена."
+diff --git a/tests/unit/test_models.py b/tests/unit/test_models.py
+new file mode 100644
+index 0000000..8be1b30
+--- /dev/null
++++ b/tests/unit/test_models.py
+@@ -0,0 +1,89 @@
++"""Юнит-тесты моделей входных данных (app/models.py). База данных не нужна."""
++import pytest
++from pydantic import ValidationError
++
++from app import models
++
++STUDENT = {
++    "last_name": "Иванов",
++    "first_name": "Пётр",
++    "patronymic": "Сергеевич",
++    "admission_year": 2025,
++    "form_id": "evening",
++    "group_id": 1,
++}
++
++PLAN_ITEM = {"plan_id": 1, "discipline_id": 1, "semester": 1, "hours": 72, "assessment_id": "exam"}
++
++
++def test_student_valid_and_trimmed():
++    """Корректные данные студента принимаются, пробелы по краям обрезаются."""
++    student = models.Student(**(STUDENT | {"last_name": "  Иванов  "}))
++    assert student.last_name == "Иванов"
++    assert student.form_id == "evening"
++
++
++def test_student_patronymic_is_optional():
++    """Отчество необязательно (по ТЗ обязательны фамилия, имя, год, форма, группа)."""
++    data = dict(STUDENT)
++    del data["patronymic"]
++    assert models.Student(**data).patronymic is None
++
++
++@pytest.mark.parametrize("field", ["last_name", "first_name", "admission_year", "form_id", "group_id"])
++def test_student_required_fields(field):
++    """Без обязательного поля студент не создаётся."""
++    data = dict(STUDENT)
++    del data[field]
++    with pytest.raises(ValidationError):
++        models.Student(**data)
++
++
++def test_student_empty_name_rejected():
++    """Фамилия из одних пробелов считается пустой."""
++    with pytest.raises(ValidationError):
++        models.Student(**(STUDENT | {"last_name": "   "}))
++
++
++@pytest.mark.parametrize("year", [1899, 9999])
++def test_student_admission_year_range(year):
++    """Год поступления вне диапазона 1900–9998 отклоняется."""
++    with pytest.raises(ValidationError):
++        models.Student(**(STUDENT | {"admission_year": year}))
++
++
++def test_student_extra_field_rejected():
++    """Лишние поля (например, status) запрещены — их нельзя подменить через API."""
++    with pytest.raises(ValidationError):
++        models.Student(**(STUDENT | {"status": "archived"}))
++
++
++def test_plan_item_valid():
++    """Корректная строка учебного плана принимается."""
++    item = models.PlanItem(**PLAN_ITEM)
++    assert (item.semester, item.hours, item.assessment_id) == (1, 72, "exam")
++
++
++@pytest.mark.parametrize("semester", [0, 13])
++def test_plan_item_semester_range(semester):
++    """Семестр должен быть от 1 до 12."""
++    with pytest.raises(ValidationError):
++        models.PlanItem(**(PLAN_ITEM | {"semester": semester}))
++
++
++@pytest.mark.parametrize("hours", [0, -10])
++def test_plan_item_hours_positive(hours):
++    """Количество часов по дисциплине должно быть больше нуля."""
++    with pytest.raises(ValidationError):
++        models.PlanItem(**(PLAN_ITEM | {"hours": hours}))
++
++
++def test_login_password_too_long():
++    """Пароль длиннее 72 символов отклоняется (ограничение bcrypt)."""
++    with pytest.raises(ValidationError):
++        models.Login(username="dean", password="x" * 73)
++
++
++def test_grade_can_be_empty():
++    """Оценка может быть пустой (результат ещё не внесён)."""
++    assert models.Grade(grade=None).grade is None
