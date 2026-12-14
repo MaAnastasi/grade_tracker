@@ -6,6 +6,8 @@ Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max
 Id = Annotated[int, Field(gt=0, le=2147483647)]
 Year = Annotated[int, Field(ge=1900, le=9998)]
 Semester = Annotated[int, Field(ge=1, le=12)]
+Email = Annotated[str, StringConstraints(strip_whitespace=True, to_lower=True, max_length=254,
+                                         pattern=r"^[^@\s]+@[^@\s]+\.[^@\s]+$")]
 
 
 class Payload(BaseModel):
@@ -51,6 +53,7 @@ class Student(Payload):
     admission_year: Year
     form_id: Name
     group_id: Id
+    email: Email | None = None
 
 
 class Assignment(Payload):

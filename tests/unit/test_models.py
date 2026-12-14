@@ -58,6 +58,19 @@ def test_student_extra_field_rejected():
         models.Student(**(STUDENT | {"status": "archived"}))
 
 
+def test_student_email_optional_and_normalized():
+    """E-mail необязателен; если указан, пробелы обрезаются и он приводится к нижнему регистру."""
+    assert models.Student(**STUDENT).email is None
+    assert models.Student(**(STUDENT | {"email": "  Ivanov@Example.RU "})).email == "ivanov@example.ru"
+
+
+@pytest.mark.parametrize("email", ["ivanov", "ivanov@", "@example.ru", "iv anov@example.ru", "ivanov@example"])
+def test_student_email_invalid(email):
+    """Некорректный e-mail отклоняется."""
+    with pytest.raises(ValidationError):
+        models.Student(**(STUDENT | {"email": email}))
+
+
 def test_plan_item_valid():
     """Корректная строка учебного плана принимается."""
     item = models.PlanItem(**PLAN_ITEM)

@@ -321,13 +321,14 @@ def write_student(db, body, student_id=None):
     params = fields | group | {"id": student_id}
     if student_id is None:
         return one(db.execute(
-            """INSERT INTO students(last_name,first_name,patronymic,admission_year,form_id,group_id,plan_id)
-               VALUES (%(last_name)s,%(first_name)s,%(patronymic)s,%(admission_year)s,%(form_id)s,%(group_id)s,%(plan_id)s)
+            """INSERT INTO students(last_name,first_name,patronymic,admission_year,form_id,group_id,plan_id,email)
+               VALUES (%(last_name)s,%(first_name)s,%(patronymic)s,%(admission_year)s,%(form_id)s,%(group_id)s,%(plan_id)s,%(email)s)
                RETURNING id""", params,
         ))
     return one(db.execute(
         """UPDATE students SET last_name=%(last_name)s,first_name=%(first_name)s,patronymic=%(patronymic)s,
-           admission_year=%(admission_year)s,form_id=%(form_id)s,group_id=%(group_id)s,plan_id=%(plan_id)s
+           admission_year=%(admission_year)s,form_id=%(form_id)s,group_id=%(group_id)s,plan_id=%(plan_id)s,
+           email=%(email)s
            WHERE id=%(id)s RETURNING id""", params,
     ))
 
