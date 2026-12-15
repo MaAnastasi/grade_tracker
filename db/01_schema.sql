@@ -1,3 +1,6 @@
+-- Ограничение ожидания блокировок и времени выполнения (замечание squawk)
+SET lock_timeout = '5s';
+SET statement_timeout = '5min';
 BEGIN;
 CREATE EXTENSION IF NOT EXISTS pgcrypto;
 
@@ -53,11 +56,13 @@ CREATE TABLE students (
     group_id integer NOT NULL,
     plan_id integer NOT NULL,
     status text NOT NULL DEFAULT 'active' CHECK (status IN ('active','archived')),
+    email text,
     FOREIGN KEY (group_id, plan_id) REFERENCES student_groups(id, plan_id),
     UNIQUE (id, plan_id)
 );
 CREATE INDEX students_group_idx ON students(group_id, status);
 CREATE INDEX students_form_idx ON students(form_id, status);
+CREATE UNIQUE INDEX students_email_idx ON students(email);
 
 CREATE TABLE roles (id text PRIMARY KEY);
 INSERT INTO roles VALUES ('dean'), ('teacher'), ('student');

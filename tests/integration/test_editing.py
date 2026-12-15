@@ -1,5 +1,7 @@
 """Интеграционные тесты добавления и изменения данных (функции 3–4 варианта)."""
 
+import uuid
+
 
 def test_create_and_update_student(dean, catalog, new_student):
     """Студент добавляется и изменяется; изменения видны в списке с фильтром по группе."""
@@ -13,6 +15,21 @@ def test_create_and_update_student(dean, catalog, new_student):
     row = next(r for r in rows if r["id"] == person)
     assert (row["first_name"], row["admission_year"], row["form_id"]) == ("Анна", 2024, "distance")
     assert row["study_form"] == "Заочная"
+
+
+def test_student_email_saved_and_unique(dean, catalog, new_student):
+    """E-mail студента сохраняется; второй студент с тем же e-mail не добавляется (409)."""
+    email = f"student-{uuid.uuid4().hex[:8]}@example.ru"
+    data = {"last_name": "Почтова", "first_name": "Анна", "admission_year": 2025,
+            "form_id": "full_time", "group_id": catalog["group_id"], "email": email}
+    response = dean.post("/api/students", json=data)
+    assert response.status_code == 201, response.text
+    person = response.json()["id"]
+    row = next(r for r in dean.get("/api/students", params={"group_id": catalog["group_id"]}).json()
+               if r["id"] == person)
+    assert row["email"] == email
+    duplicate = dean.post("/api/students", json=data | {"last_name": "Дублёва"})
+    assert duplicate.status_code == 409
 
 
 def test_student_without_required_field(dean, catalog):

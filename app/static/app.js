@@ -240,9 +240,10 @@ async function students() {
     field("admission_year", "Год поступления", { type: "number", min: 1900 }),
     field("form_id", "Форма обучения", { options: options(refs.forms) }),
     field("group_id", "Группа", { options: options(admin.groups), number: true }),
+    field("email", "E-mail", { type: "email", nullable: true, required: false, maxLength: 254 }),
   ];
-  const tableFor = (rows) => table(["ФИО", "Группа", "Год поступления", "Форма обучения", "Статус", "Действия"], rows.map((student) => [
-    fullName(student), student.group_name, student.admission_year, student.study_form,
+  const tableFor = (rows) => table(["ФИО", "Группа", "Год поступления", "Форма обучения", "E-mail", "Статус", "Действия"], rows.map((student) => [
+    fullName(student), student.group_name, student.admission_year, student.study_form, student.email || "—",
     student.status === "active" ? badge("Обучается", "good") : badge("В архиве"),
     actions(button("Изменить", () => editor("Изменение студента", `/students/${student.id}`, studentFields, student)),
       student.status === "active" ? button("Архивировать", () => confirmAction(

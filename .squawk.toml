@@ -1,0 +1,7 @@
+# ЛР8. Настройки squawk — статического анализатора безопасности SQL для PostgreSQL.
+# Запуск в TeamCity: squawk db/01_schema.sql db/02_routines.sql db/migrations/*.sql
+# db/03_demo.sql (демо-данные, команды psql \getenv) и db/schema/schema.sql (выгрузка pg_dump) не проверяются.
+pg_version = "16.0"
+# Рекомендации про размер целочисленных ключей (int -> bigint) к безопасности не относятся:
+# объём данных GradeTracker (студенты одного вуза) далёк от предела integer.
+excluded_rules = ["prefer-bigint-over-int", "prefer-bigint-over-smallint"]
