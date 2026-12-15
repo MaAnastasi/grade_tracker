@@ -49,7 +49,7 @@ else
 fi
 
 echo "=== 4. Повторная сверка схем"
-with_reference "$IMAGE" diff --reference-url="$REF_URL" --url="$TARGET_URL" \
+with_reference "$IMAGE" --search-path=/liquibase/changelog diff --reference-url="$REF_URL" --url="$TARGET_URL" \
   --exclude-objects="$EXCLUDE" > "$OUT/$NAME-check.txt"
 cat "$OUT/$NAME-check.txt"
 # Отсутствующие или лишние объекты после применения — ошибка, сборка падает.
