@@ -13,6 +13,10 @@ services:
       DEMO_TEACHER_PASSWORD: "${DEMO_TEACHER_PASSWORD:?}"
       DEMO_STUDENT_PASSWORD: "${DEMO_STUDENT_PASSWORD:?}"
       DEMO_OTHER_PASSWORD: "${DEMO_OTHER_PASSWORD:?}"
+    # Порт базы открыт в сети стендов: Liquibase с агента TeamCity (test) сверяет схемы
+    # TEST -> STAGE -> PROD. Доступ только по паролю из .env (в TeamCity — параметр типа Password).
+    ports:
+      - "${DB_PORT:-15432}:5432"
     volumes:
       - postgres-data:/var/lib/postgresql/data
       - ./db/01_schema.sql:/docker-entrypoint-initdb.d/01_schema.sql:ro
