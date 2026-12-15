@@ -34,22 +34,22 @@ with_reference() {
 }
 
 echo "=== 1. Сверка схем: эталон $REF_URL -> цель $TARGET_URL"
-with_reference "$IMAGE" --search-path=/liquibase/changelog \
-  diff-changelog --reference-url="$REF_URL" --url="$TARGET_URL" --changelog-file="$FILE" \
+with_reference "$IMAGE" --search-path=/liquibase \
+  diff-changelog --reference-url="$REF_URL" --url="$TARGET_URL" --changelog-file="changelog/$FILE" \
   --exclude-objects="$EXCLUDE"
 
 if [ -f "$OUT/$FILE" ] && grep -q -- '--changeset' "$OUT/$FILE"; then
   echo "=== 2. Найдены отличия, сгенерирован changelog $FILE:"
   cat "$OUT/$FILE"
   echo "=== 3. Применяем изменения к $NAME"
-  liquibase "$IMAGE" --search-path=/liquibase/changelog \
-    update --url="$TARGET_URL" --changelog-file="$FILE"
+  liquibase "$IMAGE" --search-path=/liquibase \
+    update --url="$TARGET_URL" --changelog-file="changelog/$FILE"
 else
   echo "=== 2-3. Отличий нет, изменять $NAME не нужно"
 fi
 
 echo "=== 4. Повторная сверка схем"
-with_reference "$IMAGE" --search-path=/liquibase/changelog diff --reference-url="$REF_URL" --url="$TARGET_URL" \
+with_reference "$IMAGE" --search-path=/liquibase diff --reference-url="$REF_URL" --url="$TARGET_URL" \
   --exclude-objects="$EXCLUDE" > "$OUT/$NAME-check.txt"
 cat "$OUT/$NAME-check.txt"
 # Отсутствующие или лишние объекты после применения — ошибка, сборка падает.
