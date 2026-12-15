@@ -38,7 +38,8 @@ with_reference "$IMAGE" --search-path=/liquibase \
   diff-changelog --reference-url="$REF_URL" --url="$TARGET_URL" --changelog-file="changelog/$FILE" \
   --exclude-objects="$EXCLUDE"
 
-if [ -f "$OUT/$FILE" ] && grep -q -- '--changeset' "$OUT/$FILE"; then
+ls -la "$OUT"
+if [ -f "$OUT/$FILE" ] && grep -Eq -- '^--[[:space:]]*changeset' "$OUT/$FILE"; then
   echo "=== 2. Найдены отличия, сгенерирован changelog $FILE:"
   cat "$OUT/$FILE"
   echo "=== 3. Применяем изменения к $NAME"
