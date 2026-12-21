@@ -37,7 +37,7 @@ with_reference() {
 # на котором индекс строится (так упала сборка Deploy PROD #34: индекс по students.email раньше столбца email).
 STAMP="$(date +%Y%m%d-%H%M%S)"
 for PASS in "1-tables:tables,columns,primarykeys,sequences,views" \
-            "2-keys:indexes,uniqueconstraints,foreignkeys"; do
+            "2-keys:tables,columns,indexes,uniqueconstraints,foreignkeys"; do
   PNAME="${PASS%%:*}"
   TYPES="${PASS#*:}"
   FILE="$NAME-$STAMP-$PNAME.postgresql.sql"
