@@ -13,7 +13,6 @@ NAME="${1:?Укажите цель: stage или prod}"
 DB_USER="${DB_USER:-grade_app}"
 IMAGE="${LIQUIBASE_IMAGE:-liquibase:4.33}"
 OUT="$PWD/reports/liquibase"
-FILE="$NAME-$(date +%Y%m%d-%H%M%S).postgresql.sql"
 # Служебные таблицы Liquibase есть только в базах, куда он уже применял изменения, — их не сравниваем.
 EXCLUDE="databasechangelog,databasechangeloglock"
 mkdir -p "$OUT"
@@ -33,21 +32,30 @@ with_reference() {
             -e LIQUIBASE_COMMAND_REFERENCE_PASSWORD="$REF_PASSWORD" "$@"
 }
 
-echo "=== 1. Сверка схем: эталон $REF_URL -> цель $TARGET_URL"
-with_reference "$IMAGE" --search-path=/liquibase \
-  diff-changelog --reference-url="$REF_URL" --url="$TARGET_URL" --changelog-file="changelog/$FILE" \
-  --exclude-objects="$EXCLUDE"
-
+# Переносим изменения в два прохода: сначала таблицы и столбцы, потом индексы и ключи.
+# В одном changelog Liquibase может поставить создание индекса раньше добавления столбца,
+# на котором индекс строится (так упала сборка Deploy PROD #34: индекс по students.email раньше столбца email).
+STAMP="$(date +%Y%m%d-%H%M%S)"
+for PASS in "1-tables:tables,columns,primarykeys,sequences,views" \
+            "2-keys:tables,columns,indexes,uniqueconstraints,foreignkeys"; do
+  PNAME="${PASS%%:*}"
+  TYPES="${PASS#*:}"
+  FILE="$NAME-$STAMP-$PNAME.postgresql.sql"
+  echo "=== 1. Сверка схем ($TYPES): эталон $REF_URL -> цель $TARGET_URL"
+  with_reference "$IMAGE" --search-path=/liquibase \
+    diff-changelog --reference-url="$REF_URL" --url="$TARGET_URL" --changelog-file="changelog/$FILE" \
+    --diff-types="$TYPES" --exclude-objects="$EXCLUDE"
+  if [ -f "$OUT/$FILE" ] && grep -Eq -- '^--[[:space:]]*changeset' "$OUT/$FILE"; then
+    echo "=== 2. Найдены отличия ($TYPES), сгенерирован changelog $FILE:"
+    cat "$OUT/$FILE"
+    echo "=== 3. Применяем изменения к $NAME"
+    liquibase "$IMAGE" --search-path=/liquibase \
+      update --url="$TARGET_URL" --changelog-file="changelog/$FILE"
+  else
+    echo "=== 2-3. Отличий нет ($TYPES)"
+  fi
+done
 ls -la "$OUT"
-if [ -f "$OUT/$FILE" ] && grep -Eq -- '^--[[:space:]]*changeset' "$OUT/$FILE"; then
-  echo "=== 2. Найдены отличия, сгенерирован changelog $FILE:"
-  cat "$OUT/$FILE"
-  echo "=== 3. Применяем изменения к $NAME"
-  liquibase "$IMAGE" --search-path=/liquibase \
-    update --url="$TARGET_URL" --changelog-file="changelog/$FILE"
-else
-  echo "=== 2-3. Отличий нет, изменять $NAME не нужно"
-fi
 
 echo "=== 4. Повторная сверка схем"
 with_reference "$IMAGE" --search-path=/liquibase diff --reference-url="$REF_URL" --url="$TARGET_URL" \
